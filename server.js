@@ -9,7 +9,7 @@ const os = require('os');
 
 const PORT = Number(process.env.PORT) || 3000;
 const WIN_STEPS = 5;          // how many pulls from the centre to win
-const WRONG_LOCK_MS = 1500;   // a wrong answer freezes that player briefly
+const WRONG_LOCK_MS = 0;      // no freeze after a wrong answer — just try again
 const COUNTDOWN_MS = 3000;
 const ROOM_IDLE_MS = 30 * 60 * 1000; // forget empty rooms after 30 minutes
 
@@ -279,6 +279,11 @@ const server = http.createServer(async (req, res) => {
       // game type / level can change only before a game starts or after it ends
       if (room.game.status === 'playing' || room.game.status === 'countdown') {
         return json(res, 409, { error: 'Game in progress' });
+      }
+      // once someone has joined, only the players can change the game (not people opening the invite)
+      const p = players(room);
+      if ((p.left || p.right) && !client.side) {
+        return json(res, 403, { error: 'The game was already chosen by the room creator' });
       }
       if (body.mode === 'math' || body.mode === 'spell') room.mode = body.mode;
       if (LIMITS[body.difficulty]) room.difficulty = body.difficulty;
