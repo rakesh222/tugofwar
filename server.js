@@ -22,7 +22,7 @@ function cleanCode(code) {
 function getRoom(code) {
   let room = rooms.get(code);
   if (!room) {
-    room = { code, clients: new Map(), difficulty: 'medium', game: freshGame(), timer: null, emptySince: Date.now() };
+    room = { code, clients: new Map(), difficulty: 'medium', mode: 'spell', lastWord: null, game: freshGame(), timer: null, emptySince: Date.now() };
     rooms.set(code, room);
   }
   return room;
@@ -64,9 +64,34 @@ const LIMITS = {
   medium: { add: 100, mul: 12, div: 12 },
   hard:   { add: 500, mul: 20, div: 20 },
 };
+const WORDS = {
+  easy: [
+    'apple', 'house', 'water', 'green', 'happy', 'chair', 'bread', 'smile', 'plant', 'river',
+    'cloud', 'tiger', 'light', 'sugar', 'table', 'phone', 'mango', 'train', 'beach', 'money',
+    'clock', 'grape', 'horse', 'music', 'paper', 'queen', 'snake', 'stone', 'tooth', 'world',
+  ],
+  medium: [
+    'balloon', 'library', 'kitchen', 'giraffe', 'thunder', 'blanket', 'chicken', 'diamond', 'elephant', 'festival',
+    'garden', 'holiday', 'jungle', 'lantern', 'monster', 'necklace', 'orange', 'pyramid', 'rainbow', 'sandwich',
+    'teacher', 'umbrella', 'village', 'whistle', 'airport', 'butterfly', 'computer', 'dinosaur', 'mountain', 'treasure',
+  ],
+  hard: [
+    'necessary', 'restaurant', 'accommodate', 'conscience', 'definitely', 'embarrass', 'February', 'government',
+    'Wednesday', 'occasionally', 'privilege', 'questionnaire', 'rhythm', 'separate', 'tomorrow', 'vacuum',
+    'environment', 'knowledge', 'lightning', 'millennium', 'neighbour', 'pronunciation', 'recommend', 'schedule',
+    'temperature', 'unnecessary', 'beautiful', 'calendar', 'disappear', 'experience',
+  ],
+};
 let qCounter = 0;
-function newQuestion(difficulty) {
-  const L = LIMITS[difficulty];
+function newQuestion(room) {
+  if (room.mode === 'spell') {
+    const list = WORDS[room.difficulty];
+    let word;
+    do { word = list[rnd(0, list.length - 1)]; } while (word === room.lastWord && list.length > 1);
+    room.lastWord = word;
+    return { id: ++qCounter, text: word, answer: word };
+  }
+  const L = LIMITS[room.difficulty];
   const op = ['+', '-', '×', '÷'][rnd(0, 3)];
   let a, b, ans;
   if (op === '+') { a = rnd(1, L.add); b = rnd(1, L.add); ans = a + b; }
@@ -92,6 +117,7 @@ function publicState(room) {
     countdownEnd: g.countdownEnd,
     players: players(room),
     difficulty: room.difficulty,
+    mode: room.mode,
     now: Date.now(),
   };
 }
@@ -110,7 +136,7 @@ function maybeStart(room) {
     room.timer = setTimeout(() => {
       if (room.game !== g || g.status !== 'countdown') return;
       g.status = 'playing';
-      g.question = newQuestion(room.difficulty);
+      g.question = newQuestion(room);
       broadcast(room);
     }, COUNTDOWN_MS);
   }
@@ -134,10 +160,13 @@ function handleAnswer(room, client, body) {
   const now = Date.now();
   if (now < g.lockedUntil[side]) return { ok: false, reason: 'locked' };
 
-  const given = Number(String(body.answer).trim());
   const q = g.question;
+  const raw = String(body.answer ?? '').trim();
+  const correct = room.mode === 'spell'
+    ? raw.toLowerCase() === String(q.answer).toLowerCase()
+    : raw !== '' && Number(raw) === q.answer;
   g.seq++;
-  if (given === q.answer) {
+  if (correct) {
     g.rope += side === 'left' ? -1 : 1;
     g.score[side]++;
     g.lastEvent = { type: 'pull', side, seq: g.seq, text: q.text, answer: q.answer, by: client.name };
@@ -146,7 +175,7 @@ function handleAnswer(room, client, body) {
       g.winner = side;
       g.question = null;
     } else {
-      g.question = newQuestion(room.difficulty);
+      g.question = newQuestion(room);
       g.lockedUntil = { left: 0, right: 0 };
     }
     broadcast(room);
@@ -246,9 +275,20 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/answer') {
       return json(res, 200, handleAnswer(room, client, body));
     }
+    if (url.pathname === '/settings') {
+      // game type / level can change only before a game starts or after it ends
+      if (room.game.status === 'playing' || room.game.status === 'countdown') {
+        return json(res, 409, { error: 'Game in progress' });
+      }
+      if (body.mode === 'math' || body.mode === 'spell') room.mode = body.mode;
+      if (LIMITS[body.difficulty]) room.difficulty = body.difficulty;
+      broadcast(room);
+      return json(res, 200, { ok: true });
+    }
     if (url.pathname === '/restart') {
       if (!client.side) return json(res, 403, { error: 'players only' });
       if (LIMITS[body.difficulty]) room.difficulty = body.difficulty;
+      if (body.mode === 'math' || body.mode === 'spell') room.mode = body.mode;
       clearTimeout(room.timer);
       room.game = freshGame();
       maybeStart(room);
