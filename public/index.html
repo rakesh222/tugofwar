@@ -289,6 +289,7 @@
       </select></label>
       <button class="go-btn" id="againBtn" style="padding:12px 26px">Play again</button>
     </div>
+    <button class="link-btn" id="newOpponentBtn" style="font-size:16px;margin-top:16px">👥 New opponent — start a new room</button>
   </div>
 </div>
 
@@ -429,6 +430,8 @@
     setTimeout(() => { $('copyBtn').textContent = 'Copy invite link'; }, 1500);
   };
   $('newRoomBtn').onclick = () => { location.href = location.pathname; };
+  // leave this room and open a fresh one (new code, new invite link)
+  $('newOpponentBtn').onclick = () => { location.href = location.pathname; };
 
   // ---------------- live connection
   function connect() {
