@@ -32,6 +32,7 @@ setInterval(() => {
   for (const [code, room] of rooms) {
     if (room.clients.size === 0 && now - room.emptySince > ROOM_IDLE_MS) {
       clearTimeout(room.timer);
+      stopBot(room);
       rooms.delete(code);
     }
   }
@@ -54,7 +55,37 @@ function freshGame() {
 function players(room) {
   const p = { left: null, right: null };
   for (const c of room.clients.values()) if (c.side) p[c.side] = c.name;
+  if (room.bot) p[BOT_SIDE] = BOT_NAME;
   return p;
+}
+
+// ---------------------------------------------------------------- robot opponent
+const BOT_SIDE = 'right';
+const BOT_NAME = 'Robot 🤖';
+// how long the robot takes to answer, in milliseconds, per level
+const BOT_SPEED = {
+  easy:   [6000, 9000],
+  medium: [4000, 6000],
+  hard:   [2000, 4000],
+};
+function scheduleBot(room) {
+  clearTimeout(room.botTimer);
+  const g = room.game;
+  if (!room.bot || g.status !== 'playing' || !g.question) return;
+  const [min, max] = BOT_SPEED[room.difficulty];
+  const qid = g.question.id;
+  room.botTimer = setTimeout(() => {
+    if (!room.bot || room.game !== g || g.status !== 'playing' || !g.question || g.question.id !== qid) return;
+    applyAnswer(room, BOT_SIDE, BOT_NAME, g.question.answer);
+  }, rnd(min, max));
+}
+function stopBot(room) {
+  room.bot = false;
+  clearTimeout(room.botTimer);
+}
+function setQuestion(room) {
+  room.game.question = newQuestion(room);
+  scheduleBot(room);
 }
 
 // ---------------------------------------------------------------- questions
@@ -116,6 +147,7 @@ function publicState(room) {
     lastEvent: g.lastEvent,
     countdownEnd: g.countdownEnd,
     players: players(room),
+    bot: !!room.bot,
     difficulty: room.difficulty,
     mode: room.mode,
     now: Date.now(),
@@ -136,12 +168,14 @@ function maybeStart(room) {
     room.timer = setTimeout(() => {
       if (room.game !== g || g.status !== 'countdown') return;
       g.status = 'playing';
-      g.question = newQuestion(room);
+      setQuestion(room);
       broadcast(room);
     }, COUNTDOWN_MS);
   }
 }
 function checkPlayersPresent(room) {
+  // the robot leaves when its human opponent leaves
+  if (room.bot && ![...room.clients.values()].some((c) => c.side && c.side !== BOT_SIDE)) stopBot(room);
   const p = players(room);
   const g = room.game;
   if ((g.status === 'playing' || g.status === 'countdown') && (!p.left || !p.right)) {
@@ -157,11 +191,15 @@ function handleAnswer(room, client, body) {
   const side = client.side;
   if (!side || g.status !== 'playing' || !g.question) return { ok: false, reason: 'not playing' };
   if (Number(body.qid) !== g.question.id) return { ok: false, reason: 'too late' };
-  const now = Date.now();
-  if (now < g.lockedUntil[side]) return { ok: false, reason: 'locked' };
+  if (Date.now() < g.lockedUntil[side]) return { ok: false, reason: 'locked' };
+  return applyAnswer(room, side, client.name, body.answer);
+}
 
+function applyAnswer(room, side, name, answer) {
+  const g = room.game;
+  const now = Date.now();
   const q = g.question;
-  const raw = String(body.answer ?? '').trim();
+  const raw = String(answer ?? '').trim();
   const correct = room.mode === 'spell'
     ? raw.toLowerCase() === String(q.answer).toLowerCase()
     : raw !== '' && Number(raw) === q.answer;
@@ -169,20 +207,21 @@ function handleAnswer(room, client, body) {
   if (correct) {
     g.rope += side === 'left' ? -1 : 1;
     g.score[side]++;
-    g.lastEvent = { type: 'pull', side, seq: g.seq, text: q.text, answer: q.answer, by: client.name };
+    g.lastEvent = { type: 'pull', side, seq: g.seq, text: q.text, answer: q.answer, by: name };
     if (Math.abs(g.rope) >= WIN_STEPS) {
       g.status = 'over';
       g.winner = side;
       g.question = null;
+      clearTimeout(room.botTimer);
     } else {
-      g.question = newQuestion(room);
       g.lockedUntil = { left: 0, right: 0 };
+      setQuestion(room);
     }
     broadcast(room);
     return { ok: true, correct: true };
   }
   g.lockedUntil[side] = now + WRONG_LOCK_MS;
-  g.lastEvent = { type: 'wrong', side, seq: g.seq, by: client.name };
+  g.lastEvent = { type: 'wrong', side, seq: g.seq, by: name };
   broadcast(room);
   return { ok: true, correct: false };
 }
@@ -264,10 +303,19 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/join') {
       const side = body.side === 'left' || body.side === 'right' ? body.side : null;
       if (!side) return json(res, 400, { error: 'bad side' });
-      const taken = [...room.clients.values()].some((c) => c !== client && c.side === side);
-      if (taken) return json(res, 409, { error: 'That side is already taken' });
+      const takenBy = (s) => [...room.clients.values()].some((c) => c !== client && c.side === s) || (room.bot && s === BOT_SIDE);
+      if (takenBy(side)) return json(res, 409, { error: 'That side is already taken' });
+      if (body.vsBot) {
+        // single player: the robot takes the other side
+        if (side === BOT_SIDE || takenBy(BOT_SIDE)) return json(res, 409, { error: 'Someone else is already in this room' });
+      }
       client.side = side;
       client.name = String(body.name || '').trim().slice(0, 16) || (side === 'left' ? 'Blue' : 'Red');
+      if (body.vsBot) {
+        if (LIMITS[body.difficulty]) room.difficulty = body.difficulty;
+        if (body.mode === 'math' || body.mode === 'spell') room.mode = body.mode;
+        room.bot = true;
+      }
       maybeStart(room);
       broadcast(room);
       return json(res, 200, { ok: true });
@@ -295,6 +343,7 @@ const server = http.createServer(async (req, res) => {
       if (LIMITS[body.difficulty]) room.difficulty = body.difficulty;
       if (body.mode === 'math' || body.mode === 'spell') room.mode = body.mode;
       clearTimeout(room.timer);
+      clearTimeout(room.botTimer);
       room.game = freshGame();
       maybeStart(room);
       broadcast(room);
