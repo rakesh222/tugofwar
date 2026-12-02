@@ -107,6 +107,10 @@
   .side-btn.l { background: var(--blue); }
   .side-btn.r { background: var(--red); }
   .side-btn:disabled { background: #b8bcc6; cursor: not-allowed; box-shadow: none; }
+  .bot-btn { width: 100%; margin-top: 12px; border: 2px dashed #9aa1ad; border-radius: 14px; background: #fff; padding: 12px 10px; font-size: 17px; font-weight: 800; color: var(--ink); }
+  .bot-btn small { display: block; font-weight: 500; font-size: 13px; color: var(--muted); margin-top: 2px; }
+  .bot-btn:hover:not(:disabled) { border-color: var(--ink); background: #f7f8fa; }
+  .bot-btn:disabled { opacity: .45; cursor: not-allowed; }
   .share { margin-top: 18px; padding: 12px; background: #f5f6f8; border-radius: 12px; font-size: 14px; color: var(--muted); }
   .share code { display: block; font-size: 18px; color: var(--ink); font-weight: 700; margin-top: 4px; user-select: all; }
   .link-btn { background: none; border: 0; color: var(--muted); text-decoration: underline; margin-top: 12px; font-size: 14px; }
@@ -265,6 +269,7 @@
       <button class="side-btn l" id="joinLeft">Play LEFT<small id="joinLeftSub">Blue team</small></button>
       <button class="side-btn r" id="joinRight">Play RIGHT<small id="joinRightSub">Red team</small></button>
     </div>
+    <button class="bot-btn" id="joinBot">🤖 Play vs Computer<small>No friend around? Play alone against a robot</small></button>
     <div class="share" id="share">
       Game room <b id="roomCode"></b> — send this link to your opponent:
       <code id="shareUrl">…</code>
@@ -400,15 +405,21 @@
   // ---------------- join / leave
   function savedName() { try { return localStorage.getItem('tow-name') || ''; } catch { return ''; } }
   $('nameInput').value = savedName();
-  async function join(side) {
+  async function join(side, extra) {
     const name = $('nameInput').value.trim();
     try { localStorage.setItem('tow-name', name); } catch {}
-    const r = await post('/join', { side, name });
+    const r = await post('/join', { side, name, ...extra });
     if (r.ok) { mySide = side; watching = false; render(); }
     else alert(r.error || 'Could not join');
   }
   $('joinLeft').onclick = () => join('left');
   $('joinRight').onclick = () => join('right');
+  // single player: you are Blue (left), the robot is Red (right)
+  $('joinBot').onclick = () => join('left', {
+    vsBot: true,
+    mode: state ? state.mode : 'spell',
+    difficulty: $('levelJoin').value,
+  });
   $('watchBtn').onclick = () => { watching = true; render(); };
   $('againBtn').onclick = () => post('/restart', { difficulty: $('difficulty').value, mode: $('modeAgain').value });
 
@@ -492,7 +503,7 @@
     $('nameLeft').textContent = nameOf('left');
     $('nameRight').textContent = nameOf('right');
     $('subLeft').textContent = p.left ? (mySide === 'left' ? 'You · Blue' : 'Blue · left') : 'empty — waiting';
-    $('subRight').textContent = p.right ? (mySide === 'right' ? 'You · Red' : 'Red · right') : 'empty — waiting';
+    $('subRight').textContent = s.bot ? 'Computer · Red' : p.right ? (mySide === 'right' ? 'You · Red' : 'Red · right') : 'empty — waiting';
     $('scoreLeft').textContent = s.score.left;
     $('scoreRight').textContent = s.score.right;
     $('teamLeft').classList.toggle('me', mySide === 'left');
@@ -616,6 +627,9 @@
     // overlays
     const freeL = !p.left, freeR = !p.right;
     $('joinLeft').disabled = !freeL; $('joinRight').disabled = !freeR;
+    // vs-computer only in an empty room
+    $('joinBot').disabled = !freeL || !freeR;
+    $('joinBot').style.display = p.left || p.right ? 'none' : '';
     $('joinLeftSub').textContent = freeL ? 'Blue team' : `taken by ${p.left}`;
     $('joinRightSub').textContent = freeR ? 'Red team' : `taken by ${p.right}`;
     $('joinOverlay').classList.toggle('show', !mySide && !watching);
