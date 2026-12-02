@@ -1,0 +1,268 @@
+// Math Tug of War — two players, two devices, played online.
+// Run locally:  node server.js   (no npm install needed)
+// Every game lives in its own "room" (e.g. /?room=K7QP), so many pairs can play at once.
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const PORT = Number(process.env.PORT) || 3000;
+const WIN_STEPS = 5;          // how many pulls from the centre to win
+const WRONG_LOCK_MS = 1500;   // a wrong answer freezes that player briefly
+const COUNTDOWN_MS = 3000;
+const ROOM_IDLE_MS = 30 * 60 * 1000; // forget empty rooms after 30 minutes
+
+// ---------------------------------------------------------------- rooms
+const rooms = new Map();      // code -> room
+
+function cleanCode(code) {
+  return String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+}
+function getRoom(code) {
+  let room = rooms.get(code);
+  if (!room) {
+    room = { code, clients: new Map(), difficulty: 'medium', game: freshGame(), timer: null, emptySince: Date.now() };
+    rooms.set(code, room);
+  }
+  return room;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [code, room] of rooms) {
+    if (room.clients.size === 0 && now - room.emptySince > ROOM_IDLE_MS) {
+      clearTimeout(room.timer);
+      rooms.delete(code);
+    }
+  }
+}, 60 * 1000).unref();
+
+function freshGame() {
+  return {
+    status: 'waiting',        // waiting | countdown | playing | over
+    rope: 0,                  // negative = towards LEFT, positive = towards RIGHT
+    question: null,
+    winner: null,
+    score: { left: 0, right: 0 },
+    lockedUntil: { left: 0, right: 0 },
+    lastEvent: null,
+    countdownEnd: 0,
+    seq: 0,
+  };
+}
+
+function players(room) {
+  const p = { left: null, right: null };
+  for (const c of room.clients.values()) if (c.side) p[c.side] = c.name;
+  return p;
+}
+
+// ---------------------------------------------------------------- questions
+const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+const LIMITS = {
+  easy:   { add: 20,  mul: 5,  div: 5 },
+  medium: { add: 100, mul: 12, div: 12 },
+  hard:   { add: 500, mul: 20, div: 20 },
+};
+let qCounter = 0;
+function newQuestion(difficulty) {
+  const L = LIMITS[difficulty];
+  const op = ['+', '-', '×', '÷'][rnd(0, 3)];
+  let a, b, ans;
+  if (op === '+') { a = rnd(1, L.add); b = rnd(1, L.add); ans = a + b; }
+  else if (op === '-') { a = rnd(1, L.add); b = rnd(0, a); ans = a - b; }
+  else if (op === '×') { a = rnd(2, L.mul); b = rnd(2, L.mul); ans = a * b; }
+  else { b = rnd(2, L.div); ans = rnd(1, L.div); a = b * ans; }
+  return { id: ++qCounter, text: `${a} ${op} ${b}`, answer: ans };
+}
+
+// ---------------------------------------------------------------- broadcast
+function publicState(room) {
+  const g = room.game;
+  return {
+    room: room.code,
+    status: g.status,
+    rope: g.rope,
+    winSteps: WIN_STEPS,
+    question: g.question ? { id: g.question.id, text: g.question.text } : null,
+    winner: g.winner,
+    score: g.score,
+    lockedUntil: g.lockedUntil,
+    lastEvent: g.lastEvent,
+    countdownEnd: g.countdownEnd,
+    players: players(room),
+    difficulty: room.difficulty,
+    now: Date.now(),
+  };
+}
+function broadcast(room) {
+  const data = `data: ${JSON.stringify(publicState(room))}\n\n`;
+  for (const c of room.clients.values()) c.res.write(data);
+}
+
+function maybeStart(room) {
+  const p = players(room);
+  const g = room.game;
+  if (g.status === 'waiting' && p.left && p.right) {
+    g.status = 'countdown';
+    g.countdownEnd = Date.now() + COUNTDOWN_MS;
+    clearTimeout(room.timer);
+    room.timer = setTimeout(() => {
+      if (room.game !== g || g.status !== 'countdown') return;
+      g.status = 'playing';
+      g.question = newQuestion(room.difficulty);
+      broadcast(room);
+    }, COUNTDOWN_MS);
+  }
+}
+function checkPlayersPresent(room) {
+  const p = players(room);
+  const g = room.game;
+  if ((g.status === 'playing' || g.status === 'countdown') && (!p.left || !p.right)) {
+    clearTimeout(room.timer);
+    g.status = 'waiting';
+    g.question = null;
+  }
+}
+
+// ---------------------------------------------------------------- actions
+function handleAnswer(room, client, body) {
+  const g = room.game;
+  const side = client.side;
+  if (!side || g.status !== 'playing' || !g.question) return { ok: false, reason: 'not playing' };
+  if (Number(body.qid) !== g.question.id) return { ok: false, reason: 'too late' };
+  const now = Date.now();
+  if (now < g.lockedUntil[side]) return { ok: false, reason: 'locked' };
+
+  const given = Number(String(body.answer).trim());
+  const q = g.question;
+  g.seq++;
+  if (given === q.answer) {
+    g.rope += side === 'left' ? -1 : 1;
+    g.score[side]++;
+    g.lastEvent = { type: 'pull', side, seq: g.seq, text: q.text, answer: q.answer, by: client.name };
+    if (Math.abs(g.rope) >= WIN_STEPS) {
+      g.status = 'over';
+      g.winner = side;
+      g.question = null;
+    } else {
+      g.question = newQuestion(room.difficulty);
+      g.lockedUntil = { left: 0, right: 0 };
+    }
+    broadcast(room);
+    return { ok: true, correct: true };
+  }
+  g.lockedUntil[side] = now + WRONG_LOCK_MS;
+  g.lastEvent = { type: 'wrong', side, seq: g.seq, by: client.name };
+  broadcast(room);
+  return { ok: true, correct: false };
+}
+
+// ---------------------------------------------------------------- http
+const INDEX = path.join(__dirname, 'public', 'index.html');
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let s = '';
+    req.on('data', (d) => { s += d; if (s.length > 1e4) req.destroy(); });
+    req.on('end', () => { try { resolve(JSON.parse(s || '{}')); } catch { resolve({}); } });
+  });
+}
+function json(res, code, obj) {
+  res.writeHead(code, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(obj));
+}
+function lanAddresses() {
+  const out = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const a of list || []) {
+      if (a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')) out.push(a.address);
+    }
+  }
+  return out;
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+
+  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    return fs.createReadStream(INDEX).pipe(res);
+  }
+
+  if (req.method === 'GET' && url.pathname === '/healthz') return json(res, 200, { ok: true });
+
+  if (req.method === 'GET' && url.pathname === '/info') {
+    return json(res, 200, { port: PORT, addresses: lanAddresses() });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/events') {
+    const id = url.searchParams.get('id');
+    const code = cleanCode(url.searchParams.get('room'));
+    if (!id || !code) return json(res, 400, { error: 'id and room required' });
+    const room = getRoom(code);
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      'X-Accel-Buffering': 'no',
+      Connection: 'keep-alive',
+    });
+    res.write('retry: 1000\n\n');
+    const old = room.clients.get(id);
+    if (old) { try { old.res.end(); } catch {} }
+    const client = { res, side: old ? old.side : null, name: old ? old.name : null };
+    room.clients.set(id, client);
+    res.write(`data: ${JSON.stringify(publicState(room))}\n\n`);
+    const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+    req.on('close', () => {
+      clearInterval(ping);
+      if (room.clients.get(id) === client) {
+        room.clients.delete(id);
+        if (room.clients.size === 0) room.emptySince = Date.now();
+        checkPlayersPresent(room);
+        broadcast(room);
+      }
+    });
+    return;
+  }
+
+  if (req.method === 'POST') {
+    const body = await readBody(req);
+    const room = rooms.get(cleanCode(body.room));
+    const client = room && room.clients.get(body.clientId);
+    if (!client) return json(res, 400, { error: 'not connected' });
+
+    if (url.pathname === '/join') {
+      const side = body.side === 'left' || body.side === 'right' ? body.side : null;
+      if (!side) return json(res, 400, { error: 'bad side' });
+      const taken = [...room.clients.values()].some((c) => c !== client && c.side === side);
+      if (taken) return json(res, 409, { error: 'That side is already taken' });
+      client.side = side;
+      client.name = String(body.name || '').trim().slice(0, 16) || (side === 'left' ? 'Blue' : 'Red');
+      maybeStart(room);
+      broadcast(room);
+      return json(res, 200, { ok: true });
+    }
+    if (url.pathname === '/answer') {
+      return json(res, 200, handleAnswer(room, client, body));
+    }
+    if (url.pathname === '/restart') {
+      if (!client.side) return json(res, 403, { error: 'players only' });
+      if (LIMITS[body.difficulty]) room.difficulty = body.difficulty;
+      clearTimeout(room.timer);
+      room.game = freshGame();
+      maybeStart(room);
+      broadcast(room);
+      return json(res, 200, { ok: true });
+    }
+  }
+
+  res.writeHead(404); res.end('Not found');
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log('\n  Math Tug of War is running!\n');
+  console.log(`  On this computer:  http://localhost:${PORT}`);
+  for (const a of lanAddresses()) console.log(`  On the same Wi-Fi: http://${a}:${PORT}`);
+  console.log('\n  Press Ctrl+C to stop.\n');
+});
