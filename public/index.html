@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Math Tug of War</title>
+<title>Tug of War</title>
 <style>
   :root {
     --blue: #2f6fe4; --blue-dark: #1d4fb0; --blue-soft: #dce8ff;
@@ -43,6 +43,13 @@
   .question-label { font-size: 13px; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); }
   .question { font-size: 52px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
   .question.pop { animation: pop .35s ease; }
+  .question { user-select: none; -webkit-user-select: none; }
+  .question.word { letter-spacing: .04em; }
+  .settings { display: flex; gap: 10px; justify-content: center; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+  .seg { display: inline-flex; background: #eef0f4; border-radius: 12px; padding: 4px; }
+  .seg button { border: 0; background: transparent; padding: 8px 16px; border-radius: 9px; font-weight: 700; font-size: 16px; color: var(--muted); }
+  .seg button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+  .seg button:disabled { cursor: not-allowed; }
   @keyframes pop { 0% { transform: scale(.6) } 70% { transform: scale(1.08) } 100% { transform: scale(1) } }
 
   /* ---------- scene ---------- */
@@ -127,7 +134,7 @@
     <div class="score" id="scoreLeft">0</div>
   </div>
   <div class="question-box">
-    <div class="question-label" id="qLabel">Math Tug of War</div>
+    <div class="question-label" id="qLabel">Tug of War</div>
     <div class="question" id="question">⏳</div>
   </div>
   <div class="team right" id="teamRight">
@@ -216,8 +223,17 @@
 <!-- join -->
 <div class="overlay" id="joinOverlay">
   <div class="dialog">
-    <h1>🪢 Math Tug of War</h1>
-    <p>Solve the sum faster than your opponent — every correct answer pulls the rope to your side. Wrong answers freeze you for a moment!</p>
+    <h1>🪢 Tug of War</h1>
+    <p id="joinIntro">Answer faster than your opponent — every correct answer pulls the rope to your side. Wrong answers freeze you for a moment!</p>
+    <div class="settings">
+      <div class="seg" id="modeSeg">
+        <button data-mode="spell">🔤 Spelling</button>
+        <button data-mode="math">🔢 Math</button>
+      </div>
+      <select id="levelJoin" aria-label="Level">
+        <option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option>
+      </select>
+    </div>
     <input type="text" id="nameInput" maxlength="16" placeholder="Your name">
     <div class="side-btns">
       <button class="side-btn l" id="joinLeft">Play LEFT<small id="joinLeftSub">Blue team</small></button>
@@ -239,6 +255,9 @@
     <h1 class="win-title" id="winTitle">Blue wins!</h1>
     <p id="winSub"></p>
     <div class="row" id="againRow">
+      <label>Game <select id="modeAgain">
+        <option value="spell">Spelling</option><option value="math">Math</option>
+      </select></label>
       <label>Level <select id="difficulty">
         <option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option>
       </select></label>
@@ -314,7 +333,18 @@
   });
 
   $('answer').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
-  $('answer').addEventListener('input', (e) => { e.target.value = e.target.value.replace(/[^0-9-]/g, ''); });
+  $('answer').addEventListener('input', (e) => {
+    if (!state || state.mode !== 'spell') e.target.value = e.target.value.replace(/[^0-9-]/g, '');
+  });
+  // no copy-paste of the word in spelling mode — you have to type it!
+  $('answer').addEventListener('paste', (e) => { if (state && state.mode === 'spell') e.preventDefault(); });
+  $('answer').addEventListener('drop', (e) => { if (state && state.mode === 'spell') e.preventDefault(); });
+
+  // game type & level (can be changed before the game starts)
+  $('modeSeg').querySelectorAll('button').forEach((b) => {
+    b.onclick = () => post('/settings', { mode: b.dataset.mode });
+  });
+  $('levelJoin').onchange = () => post('/settings', { difficulty: $('levelJoin').value });
   $('goBtn').onclick = submit;
 
   async function submit() {
@@ -344,7 +374,7 @@
   $('joinLeft').onclick = () => join('left');
   $('joinRight').onclick = () => join('right');
   $('watchBtn').onclick = () => { watching = true; render(); };
-  $('againBtn').onclick = () => post('/restart', { difficulty: $('difficulty').value });
+  $('againBtn').onclick = () => post('/restart', { difficulty: $('difficulty').value, mode: $('modeAgain').value });
 
   // invite link for the other player
   let shareLink = location.origin + '/?room=' + roomCode;
@@ -446,7 +476,8 @@
         if (ev.type === 'pull') {
           animateTeams(ev.side);
           const who = ev.side === mySide ? 'You' : ev.by;
-          setFeedback(`${ev.side === mySide ? '✔' : '⚡'} ${who} got it first! ${ev.text} = ${ev.answer} — ${ev.side === 'left' ? 'Blue' : 'Red'} pulls!`,
+          const what = s.mode === 'spell' ? `typed "${ev.text}"` : `${ev.text} = ${ev.answer}`;
+          setFeedback(`${ev.side === mySide ? '✔' : '⚡'} ${who} got it first! ${what} — ${ev.side === 'left' ? 'Blue' : 'Red'} pulls!`,
             !mySide ? '' : ev.side === mySide ? 'good' : 'bad');
           beep(ev.side === mySide || !mySide ? [660, 880] : [300, 240]);
         } else if (ev.type === 'wrong') {
@@ -460,10 +491,11 @@
     const q = $('question');
     const label = $('qLabel');
     if (s.status === 'playing' && s.question) {
-      label.textContent = 'Solve it — fast!';
+      label.textContent = s.mode === 'spell' ? 'Type this word — fast!' : 'Solve it — fast!';
       if (s.question.id !== lastQid) {
         lastQid = s.question.id;
-        q.textContent = s.question.text + ' = ?';
+        q.textContent = s.mode === 'spell' ? s.question.text : s.question.text + ' = ?';
+        q.classList.toggle('word', s.mode === 'spell');
         q.classList.remove('pop'); void q.offsetWidth; q.classList.add('pop');
         $('answer').value = '';
       }
@@ -500,7 +532,26 @@
     const canAnswer = mySide && s.status === 'playing' && lockedFor <= 0;
     inp.disabled = !canAnswer; go.disabled = !canAnswer;
     $('answerRow').style.display = mySide ? '' : 'none';
-    $('keypad').style.display = mySide ? '' : 'none';
+    const spell = s.mode === 'spell';
+    $('keypad').style.display = mySide && !spell ? '' : 'none';
+    inp.inputMode = spell ? 'text' : 'numeric';
+    inp.placeholder = spell ? 'type the word' : '?';
+    inp.setAttribute('autocapitalize', 'off');
+    inp.setAttribute('spellcheck', 'false');
+    inp.style.width = spell ? '300px' : '';
+
+    // game type / level pickers
+    const canChange = s.status === 'waiting' || s.status === 'over';
+    $('modeSeg').querySelectorAll('button').forEach((b) => {
+      b.classList.toggle('on', b.dataset.mode === s.mode);
+      b.disabled = !canChange;
+    });
+    $('levelJoin').value = s.difficulty;
+    $('levelJoin').disabled = !canChange;
+    $('joinIntro').textContent = spell
+      ? 'Type the word on screen faster than your opponent — every correct word pulls the rope to your side. Mistakes freeze you for a moment!'
+      : 'Solve the sum faster than your opponent — every correct answer pulls the rope to your side. Wrong answers freeze you for a moment!';
+    document.title = spell ? 'Spelling Tug of War' : 'Math Tug of War';
     if (!mySide && watching) setFeedback(s.lastEvent && s.lastEvent.type === 'pull' ? $('feedback').textContent : 'Watching the match 👀', 'spectator');
     clearTimeout(lockTimer);
     if (mySide && lockedFor > 0 && s.status === 'playing') lockTimer = setTimeout(render, lockedFor + 20);
@@ -521,7 +572,10 @@
       wt.textContent = s.winner === mySide ? '🏆 You win!' : mySide ? '😵 You lost!' : `🏆 ${wName} wins!`;
       $('winSub').textContent = `${wName} (${s.winner === 'left' ? 'Blue' : 'Red'}) pulled the rope across the line. Final score ${s.score.left} – ${s.score.right}.`;
       $('againRow').style.display = mySide ? '' : 'none';
-      $('difficulty').value = s.difficulty;
+      if (lastStatus !== 'over') {
+        $('difficulty').value = s.difficulty;
+        $('modeAgain').value = s.mode;
+      }
     }
     lastStatus = s.status;
   }
