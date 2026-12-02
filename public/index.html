@@ -50,6 +50,9 @@
   .seg button { border: 0; background: transparent; padding: 8px 16px; border-radius: 9px; font-weight: 700; font-size: 16px; color: var(--muted); }
   .seg button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.15); }
   .seg button:disabled { cursor: not-allowed; }
+  .game-info { display: none; margin: 0 auto 14px; padding: 10px 14px; background: #eef0f4; border-radius: 12px; font-weight: 700; font-size: 17px; }
+  .game-info.show { display: block; }
+  .game-info small { display: block; font-weight: 500; font-size: 13px; color: var(--muted); margin-top: 2px; }
   @keyframes pop { 0% { transform: scale(.6) } 70% { transform: scale(1.08) } 100% { transform: scale(1) } }
 
   /* ---------- scene ---------- */
@@ -83,13 +86,12 @@
   }
   #answer:focus { border-color: var(--accent, var(--blue)); }
   #answer.shake { animation: shake .4s; border-color: var(--bad); }
+  #answer.switching { background: #f1f2f5; border-color: #cfd3da; }
   @keyframes shake { 20%,60% { transform: translateX(-8px) } 40%,80% { transform: translateX(8px) } }
   .go-btn { font-size: 22px; font-weight: 800; padding: 0 26px; border: 0; border-radius: 14px; color: #fff; background: var(--accent, var(--blue)); box-shadow: 0 4px 0 rgba(0,0,0,.2); }
   .go-btn:active { transform: translateY(3px); box-shadow: 0 1px 0 rgba(0,0,0,.2); }
   .go-btn:disabled, #answer:disabled { opacity: .5; cursor: not-allowed; }
-  .keypad { display: grid; grid-template-columns: repeat(6, 52px); gap: 6px; }
-  .keypad button { height: 44px; border: 0; border-radius: 10px; background: #fff; font-size: 20px; font-weight: 700; box-shadow: 0 2px 0 rgba(0,0,0,.1); color: var(--ink); }
-  .keypad button:active { transform: translateY(2px); box-shadow: none; }
+  #answer.wide { width: 300px; }
   .spectator { color: var(--muted); }
 
   /* ---------- overlays ---------- */
@@ -116,12 +118,36 @@
   .big-count { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; font-size: 180px; font-weight: 900; color: #fff; text-shadow: 0 6px 30px rgba(0,0,0,.4); z-index: 9; pointer-events: none; }
   .big-count.show { display: flex; }
 
+  /* ---------- phones & small screens ---------- */
   @media (max-width: 760px) {
-    header { grid-template-columns: 1fr 1fr; }
+    /* question + answer box sit right under the header, so they stay visible above the phone keyboard */
+    header { order: 1; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px 10px 4px; }
+    .panel { order: 2; padding: 4px 12px 8px; gap: 6px; }
+    .scene-wrap { order: 3; padding: 0 6px 10px; align-items: flex-start; }
+    svg.scene { max-height: 40vh; }
+
     .question-box { grid-column: 1 / -1; grid-row: 1; min-width: 0; }
-    .question { font-size: 40px; }
-    .keypad { grid-template-columns: repeat(6, 44px); }
-    #answer { width: 160px; }
+    .question { font-size: 34px; overflow-wrap: anywhere; }
+    .question-label { font-size: 11px; }
+    .team { gap: 8px; padding: 6px 8px; border-radius: 12px; border-width: 2px; min-width: 0; }
+    .team > div:not(.badge):not(.score) { min-width: 0; }
+    .badge { width: 30px; height: 30px; font-size: 15px; }
+    .team .name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .team .sub { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .team .score { font-size: 22px; }
+
+    .feedback { font-size: 14px; min-height: 20px; }
+    .answer-row { width: 100%; max-width: 420px; }
+    #answer, #answer.wide { flex: 1; min-width: 0; width: auto; font-size: 26px; padding: 8px 10px; }
+    .go-btn { font-size: 18px; padding: 0 18px; }
+
+    .overlay { align-items: flex-start; overflow-y: auto; padding: 12px; }
+    .dialog { padding: 20px 16px; border-radius: 16px; }
+    .dialog h1 { font-size: 26px; }
+    .dialog p { font-size: 14px; margin-bottom: 12px; }
+    .side-btn { padding: 12px 8px; font-size: 16px; }
+    .share code { font-size: 14px; overflow-wrap: anywhere; }
+    .big-count { font-size: 120px; }
   }
 </style>
 </head>
@@ -217,15 +243,15 @@
     <input id="answer" type="text" inputmode="numeric" autocomplete="off" placeholder="?">
     <button class="go-btn" id="goBtn">PULL!</button>
   </div>
-  <div class="keypad" id="keypad"></div>
 </div>
 
 <!-- join -->
 <div class="overlay" id="joinOverlay">
   <div class="dialog">
     <h1>🪢 Tug of War</h1>
-    <p id="joinIntro">Answer faster than your opponent — every correct answer pulls the rope to your side. Wrong answers freeze you for a moment!</p>
-    <div class="settings">
+    <p id="joinIntro">Answer faster than your opponent — every correct answer pulls the rope to your side.</p>
+    <div class="game-info" id="gameInfo"></div>
+    <div class="settings" id="settingsBox">
       <div class="seg" id="modeSeg">
         <button data-mode="spell">🔤 Spelling</button>
         <button data-mode="math">🔢 Math</button>
@@ -295,6 +321,23 @@
   let lastSeq = 0;
   let lastQid = null;
   let lastStatus = null;
+  // after the opponent scores, ignore keys for a moment so leftover typing
+  // from the old word doesn't land in the new one (and freeze you)
+  const SWITCH_PAUSE_MS = 700;
+  let blockUntil = 0;
+  let blockTimer = null;
+  function blockTyping() {
+    blockUntil = Date.now() + SWITCH_PAUSE_MS;
+    const inp = $('answer');
+    inp.value = '';
+    inp.classList.add('switching');
+    clearTimeout(blockTimer);
+    blockTimer = setTimeout(() => {
+      inp.value = '';
+      inp.classList.remove('switching');
+    }, SWITCH_PAUSE_MS);
+  }
+  const typingBlocked = () => Date.now() < blockUntil;
 
   const post = (url, body) => fetch(url, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -316,23 +359,14 @@
     } catch {}
   }
 
-  // ---------------- keypad
-  const keys = ['1','2','3','4','5','⌫','6','7','8','9','0','↵'];
-  keys.forEach((k) => {
-    const b = document.createElement('button');
-    b.textContent = k;
-    b.onclick = () => {
-      const inp = $('answer');
-      if (inp.disabled) return;
-      if (k === '⌫') inp.value = inp.value.slice(0, -1);
-      else if (k === '↵') submit();
-      else inp.value += k;
-      inp.focus();
-    };
-    $('keypad').appendChild(b);
-  });
+  // tapping PULL! on a phone must not close the phone keyboard
+  $('goBtn').addEventListener('pointerdown', (e) => { if (document.activeElement === $('answer')) e.preventDefault(); });
 
-  $('answer').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  $('answer').addEventListener('keydown', (e) => {
+    if (typingBlocked()) { e.preventDefault(); return; }
+    if (e.key === 'Enter') submit();
+  });
+  $('answer').addEventListener('beforeinput', (e) => { if (typingBlocked()) e.preventDefault(); });
   $('answer').addEventListener('input', (e) => {
     if (!state || state.mode !== 'spell') e.target.value = e.target.value.replace(/[^0-9-]/g, '');
   });
@@ -351,11 +385,12 @@
     const inp = $('answer');
     if (!state || state.status !== 'playing' || !state.question || inp.disabled) return;
     const v = inp.value.trim();
-    if (v === '') return;
+    if (v === '' || typingBlocked()) return;
     const r = await post('/answer', { qid: state.question.id, answer: v });
     if (r.ok && r.correct === false) {
       inp.classList.remove('shake'); void inp.offsetWidth; inp.classList.add('shake');
-      inp.select();
+      inp.value = '';   // clear the wrong answer so you can type again right away
+      inp.focus();
     } else if (r.reason === 'too late') {
       inp.value = '';
     }
@@ -475,13 +510,14 @@
       if (!firstLoad) {
         if (ev.type === 'pull') {
           animateTeams(ev.side);
+          if (mySide && ev.side !== mySide) blockTyping();
           const who = ev.side === mySide ? 'You' : ev.by;
           const what = s.mode === 'spell' ? `typed "${ev.text}"` : `${ev.text} = ${ev.answer}`;
           setFeedback(`${ev.side === mySide ? '✔' : '⚡'} ${who} got it first! ${what} — ${ev.side === 'left' ? 'Blue' : 'Red'} pulls!`,
             !mySide ? '' : ev.side === mySide ? 'good' : 'bad');
           beep(ev.side === mySide || !mySide ? [660, 880] : [300, 240]);
         } else if (ev.type === 'wrong') {
-          if (ev.side === mySide) { setFeedback('✘ Wrong! Frozen for a moment…', 'bad'); beep([160], 0.25, 'sawtooth'); }
+          if (ev.side === mySide) { setFeedback('✘ Wrong — try again!', 'bad'); beep([160], 0.25, 'sawtooth'); }
           else setFeedback(`${ev.by} answered wrong!`, '');
         }
       }
@@ -533,12 +569,14 @@
     inp.disabled = !canAnswer; go.disabled = !canAnswer;
     $('answerRow').style.display = mySide ? '' : 'none';
     const spell = s.mode === 'spell';
-    $('keypad').style.display = mySide && !spell ? '' : 'none';
     inp.inputMode = spell ? 'text' : 'numeric';
+    inp.setAttribute('enterkeyhint', 'go');
+    inp.setAttribute('autocorrect', 'off');
+    inp.setAttribute('autocomplete', 'off');
     inp.placeholder = spell ? 'type the word' : '?';
     inp.setAttribute('autocapitalize', 'off');
     inp.setAttribute('spellcheck', 'false');
-    inp.style.width = spell ? '300px' : '';
+    inp.classList.toggle('wide', spell);
 
     // game type / level pickers
     const canChange = s.status === 'waiting' || s.status === 'over';
@@ -548,9 +586,24 @@
     });
     $('levelJoin').value = s.difficulty;
     $('levelJoin').disabled = !canChange;
+
+    // someone already created this room and chose the game → invited people just see it
+    const creator = p.left || p.right;
+    const chosenByOther = !!creator && !mySide;
+    $('settingsBox').style.display = chosenByOther ? 'none' : '';
+    $('share').style.display = chosenByOther ? 'none' : '';
+    const info = $('gameInfo');
+    info.classList.toggle('show', chosenByOther);
+    if (chosenByOther) {
+      const levelName = { easy: 'Easy', medium: 'Medium', hard: 'Hard' }[s.difficulty];
+      info.textContent = `${spell ? '🔤 Spelling' : '🔢 Math'} · ${levelName}`;
+      const sub = document.createElement('small');
+      sub.textContent = `Game chosen by ${creator}`;
+      info.appendChild(sub);
+    }
     $('joinIntro').textContent = spell
-      ? 'Type the word on screen faster than your opponent — every correct word pulls the rope to your side. Mistakes freeze you for a moment!'
-      : 'Solve the sum faster than your opponent — every correct answer pulls the rope to your side. Wrong answers freeze you for a moment!';
+      ? 'Type the word on screen faster than your opponent — every correct word pulls the rope to your side.'
+      : 'Solve the sum faster than your opponent — every correct answer pulls the rope to your side.';
     document.title = spell ? 'Spelling Tug of War' : 'Math Tug of War';
     if (!mySide && watching) setFeedback(s.lastEvent && s.lastEvent.type === 'pull' ? $('feedback').textContent : 'Watching the match 👀', 'spectator');
     clearTimeout(lockTimer);
