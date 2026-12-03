@@ -95,31 +95,62 @@ const LIMITS = {
   medium: { add: 100, mul: 12, div: 12 },
   hard:   { add: 500, mul: 20, div: 20 },
 };
-const WORDS = {
-  easy: [
-    'apple', 'house', 'water', 'green', 'happy', 'chair', 'bread', 'smile', 'plant', 'river',
-    'cloud', 'tiger', 'light', 'sugar', 'table', 'phone', 'mango', 'train', 'beach', 'money',
-    'clock', 'grape', 'horse', 'music', 'paper', 'queen', 'snake', 'stone', 'tooth', 'world',
-  ],
-  medium: [
-    'balloon', 'library', 'kitchen', 'giraffe', 'thunder', 'blanket', 'chicken', 'diamond', 'elephant', 'festival',
-    'garden', 'holiday', 'jungle', 'lantern', 'monster', 'necklace', 'orange', 'pyramid', 'rainbow', 'sandwich',
-    'teacher', 'umbrella', 'village', 'whistle', 'airport', 'butterfly', 'computer', 'dinosaur', 'mountain', 'treasure',
-  ],
-  hard: [
-    'necessary', 'restaurant', 'accommodate', 'conscience', 'definitely', 'embarrass', 'February', 'government',
-    'Wednesday', 'occasionally', 'privilege', 'questionnaire', 'rhythm', 'separate', 'tomorrow', 'vacuum',
-    'environment', 'knowledge', 'lightning', 'millennium', 'neighbour', 'pronunciation', 'recommend', 'schedule',
-    'temperature', 'unnecessary', 'beautiful', 'calendar', 'disappear', 'experience',
-  ],
+// Spelling words live in words.json (easy / medium / hard lists) — edit that file to change them.
+const FALLBACK_WORDS = {
+  easy: ['apple', 'house', 'water', 'green', 'happy', 'chair', 'bread', 'smile', 'plant', 'river'],
+  medium: ['balloon', 'library', 'kitchen', 'giraffe', 'thunder', 'blanket', 'chicken', 'diamond', 'garden', 'holiday'],
+  hard: ['necessary', 'restaurant', 'accommodate', 'conscience', 'definitely', 'embarrass', 'February', 'government', 'rhythm', 'separate'],
 };
+function loadWords() {
+  const out = {};
+  let data = {};
+  try {
+    data = JSON.parse(fs.readFileSync(path.join(__dirname, 'words.json'), 'utf8'));
+  } catch (e) {
+    console.warn('Could not read words.json, using built-in words:', e.message);
+  }
+  for (const level of ['easy', 'medium', 'hard']) {
+    const seen = new Set();
+    const list = [];
+    for (const w of Array.isArray(data[level]) ? data[level] : []) {
+      const word = String(w).trim();
+      if (!/^[A-Za-z]{2,20}$/.test(word) || seen.has(word.toLowerCase())) continue;
+      seen.add(word.toLowerCase());
+      list.push(word);
+    }
+    out[level] = list.length >= 5 ? list : FALLBACK_WORDS[level];
+  }
+  return out;
+}
+const WORDS = loadWords();
+console.log(`Spelling words loaded: easy ${WORDS.easy.length}, medium ${WORDS.medium.length}, hard ${WORDS.hard.length}`);
+
+function shuffle(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+// Each room deals words from a shuffled deck per level: no repeats until the whole list is used.
+function nextWord(room) {
+  room.decks = room.decks || {};
+  let deck = room.decks[room.difficulty];
+  if (!deck || deck.length === 0) {
+    deck = shuffle(WORDS[room.difficulty].slice());
+    // don't start a fresh deck with the word that was just shown
+    if (deck.length > 1 && deck[deck.length - 1] === room.lastWord) [deck[0], deck[deck.length - 1]] = [deck[deck.length - 1], deck[0]];
+    room.decks[room.difficulty] = deck;
+  }
+  const word = deck.pop();
+  room.lastWord = word;
+  return word;
+}
+
 let qCounter = 0;
 function newQuestion(room) {
   if (room.mode === 'spell') {
-    const list = WORDS[room.difficulty];
-    let word;
-    do { word = list[rnd(0, list.length - 1)]; } while (word === room.lastWord && list.length > 1);
-    room.lastWord = word;
+    const word = nextWord(room);
     return { id: ++qCounter, text: word, answer: word };
   }
   const L = LIMITS[room.difficulty];
