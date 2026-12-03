@@ -62,22 +62,42 @@ function players(room) {
 // ---------------------------------------------------------------- robot opponent
 const BOT_SIDE = 'right';
 const BOT_NAME = 'Robot 🤖';
-// how long the robot takes to answer, in milliseconds, per level
-const BOT_SPEED = {
-  easy:   [6000, 9000],
-  medium: [4000, 6000],
-  hard:   [2000, 4000],
+// The robot "reads" the question, then "types" the answer letter by letter, like a person.
+// Numbers are per level, in milliseconds.
+const BOT_SKILL = {
+  //        reaction time   per letter typed   thinking per math digit
+  easy:   { react: [900, 1500], perChar: 300, think: 900 },
+  medium: { react: [700, 1200], perChar: 220, think: 650 },
+  hard:   { react: [500, 900],  perChar: 160, think: 450 },
 };
+const jitter = (ms, pct) => ms * (1 - pct + Math.random() * pct * 2);
+function botDelay(room, q) {
+  const s = BOT_SKILL[room.difficulty];
+  const answer = String(q.answer);
+  let ms = rnd(s.react[0], s.react[1]);
+  if (room.mode === 'spell') {
+    ms += answer.length * jitter(s.perChar, 0.3);
+  } else {
+    // working out the sum takes longer for × and ÷ and for bigger answers, then type the digits
+    const op = q.text.includes('×') || q.text.includes('÷') ? 1.4 : 1;
+    ms += answer.length * jitter(s.think, 0.4) * op + answer.length * s.perChar;
+  }
+  if (Math.random() < 0.12) ms += rnd(800, 2000);   // sometimes hesitates or makes a typo and fixes it
+  // keep games close and fun: ease off when far ahead, try harder when behind
+  const lead = room.game.rope * (BOT_SIDE === 'right' ? 1 : -1);
+  if (lead >= 2) ms *= 1.25;
+  else if (lead <= -2) ms *= 0.85;
+  return Math.round(ms);
+}
 function scheduleBot(room) {
   clearTimeout(room.botTimer);
   const g = room.game;
   if (!room.bot || g.status !== 'playing' || !g.question) return;
-  const [min, max] = BOT_SPEED[room.difficulty];
   const qid = g.question.id;
   room.botTimer = setTimeout(() => {
     if (!room.bot || room.game !== g || g.status !== 'playing' || !g.question || g.question.id !== qid) return;
     applyAnswer(room, BOT_SIDE, BOT_NAME, g.question.answer);
-  }, rnd(min, max));
+  }, botDelay(room, g.question));
 }
 function stopBot(room) {
   room.bot = false;
